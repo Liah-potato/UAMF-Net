@@ -29,6 +29,10 @@ def load_config(path):
     config.setdefault("batch_pathology_views", False)
     if not isinstance(config["batch_pathology_views"], bool):
         raise ValueError("batch_pathology_views must be true or false")
+    if config.get("resize_interpolation", "bicubic") not in ("bicubic", "bilinear"):
+        raise ValueError("resize_interpolation must be bicubic or bilinear")
+    if config.get("auxiliary_aggregation", "per_row") not in ("per_row", "patient_mean"):
+        raise ValueError("auxiliary_aggregation must be per_row or patient_mean")
     for name, model in config["models"].items():
         if not isinstance(model["input_size"], int) or model["input_size"] < 1:
             raise ValueError(f"Invalid input size for {name}")
@@ -42,8 +46,20 @@ def load_config(path):
     if any(v <= 0 for v in preprocessing["std"]):
         raise ValueError("Normalization standard deviations must be positive")
     train = config["training"]
+    if train["mode"] == "fixed_epochs":
+        recipes = train["recipes"]
+        if train["loss"] != "cross_entropy" or set(recipes) != set(MODALITIES):
+            raise ValueError("Fixed-epoch training requires three cross-entropy recipes")
+        for recipe in recipes.values():
+            if any(not isinstance(recipe[k], int) or recipe[k] < 1
+                   for k in ("epochs", "batch_size", "accumulate")):
+                raise ValueError("epochs, batch_size, and accumulate must be positive integers")
+            if (not 0 <= recipe["label_smoothing"] < 1 or recipe["learning_rate"] <= 0
+                    or recipe["weight_decay"] < 0):
+                raise ValueError("Invalid fixed-epoch optimizer or loss setting")
+        return config
     if train["mode"] not in ("head_only", "full"):
-        raise ValueError("training.mode must be head_only or full")
+        raise ValueError("training.mode must be head_only, full, or fixed_epochs")
     if train["loss"] not in ("poly1", "cross_entropy"):
         raise ValueError("training.loss must be poly1 or cross_entropy")
     if train["loss"] == "poly1" and train["label_smoothing"] != 0:

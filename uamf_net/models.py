@@ -33,7 +33,9 @@ def image_transform(config, modality, training=False, view=0):
     resize, crop = spec["resize_size"], spec["input_size"]
     if view == 4:
         resize = round(resize * 280 / 256)
-    ops = [transforms.Resize((resize, resize), interpolation=InterpolationMode.BICUBIC)]
+    bilinear = config.get("resize_interpolation") == "bilinear"
+    resize_mode = InterpolationMode.BILINEAR if bilinear else InterpolationMode.BICUBIC
+    ops = [transforms.Resize((resize, resize), interpolation=resize_mode)]
     ops.append(transforms.RandomCrop(crop) if training else transforms.CenterCrop(crop))
     if training:
         ops.append(transforms.RandomHorizontalFlip())
@@ -42,14 +44,18 @@ def image_transform(config, modality, training=False, view=0):
     elif view == 2:
         ops.append(transforms.RandomVerticalFlip(p=1.0))
     elif view == 3:
-        ops.append(transforms.RandomRotation((90, 90), interpolation=InterpolationMode.BICUBIC))
+        rotation_mode = InterpolationMode.NEAREST if bilinear else InterpolationMode.BICUBIC
+        ops.append(transforms.RandomRotation((90, 90), interpolation=rotation_mode))
     ops.extend([transforms.ToTensor(), transforms.Normalize(**config["normalization"])])
     return transforms.Compose(ops)
 
 
 def checkpoint_metadata(config, modality):
-    return {"modality": modality, "model": config["models"][modality],
-            "classes": config["classes"], "normalization": config["normalization"]}
+    metadata = {"modality": modality, "model": config["models"][modality],
+                "classes": config["classes"], "normalization": config["normalization"]}
+    if config.get("resize_interpolation") == "bilinear":
+        metadata["resize_interpolation"] = "bilinear"
+    return metadata
 
 
 def load_expert_state(config, modality, state, path):

@@ -18,6 +18,7 @@ from uamf_net.tuning import tune_policy
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = load_config(ROOT / "configs/reference.json")
+PATIENT_A = load_config(ROOT / "configs/patient_a.json")
 
 
 class PolicyTests(unittest.TestCase):
@@ -128,6 +129,17 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 read_manifest(path, root)
 
+    def test_auxiliary_array_is_resolved_and_deduplicated_for_training(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = self.manifest(root, [
+                self.row(ct='["x.png", "y.png"]'),
+                self.row(sample_id="b", pathology="b.png", ct="y.png"),
+            ])
+            rows = read_manifest(path, root, check_files=False)
+            paths = [row["ct"] for row in modality_records(rows, "train", "ct")]
+            self.assertEqual(paths, [str(root / "x.png"), str(root / "y.png")])
+
 
 class FakeExperts:
     def __init__(self):
@@ -140,7 +152,8 @@ class FakeExperts:
         self.calls.append((modality, path))
         if path is None:
             return None
-        values = {"easy": (.98, .01, .01), "hard": (.42, .20, .38), "aux": (.05, .90, .05)}
+        values = {"easy": (.98, .01, .01), "hard": (.42, .20, .38),
+                  "aux": (.05, .90, .05), "aux2": (.10, .85, .05)}
         return Prediction(values[path])
 
 
@@ -174,6 +187,22 @@ class PipelineTests(unittest.TestCase):
             evaluate(CONFIG, self.rows("test"), "test", tmp, root / "test", "cpu", FakeExperts())
             with self.assertRaisesRegex(ValueError, "validation-only"):
                 tune_policy(CONFIG, root / "test" / "predictions.jsonl")
+
+    def test_rule_a_pools_distinct_images_once_per_patient_and_remains_gated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = self.rows("val")
+            rows[0].update(patient_id="p2", label=1, ct=("aux", "aux2"))
+            rows.append({**rows[1], "sample_id": "c"})
+            backend = FakeExperts()
+            output = Path(tmp) / "out"
+            evaluate(PATIENT_A, rows, "val", tmp, output, "cpu", backend)
+            self.assertEqual([call for call in backend.calls if call[0] != "pathology"],
+                             [("ct", "aux"), ("ct", "aux2")])
+            easy, first, second = map(json.loads, (output / "predictions.jsonl").read_text().splitlines())
+            self.assertEqual(easy["auxiliary_image_counts"], {"ct": 0, "gastro": 0})
+            self.assertEqual(first["auxiliary_image_counts"], {"ct": 2, "gastro": 0})
+            self.assertAlmostEqual(first["experts"]["ct"]["probabilities"][1], .875)
+            self.assertEqual((first["final"], second["final"]), (1, 1))
 
     def test_metrics_count_harm_separately(self):
         records = []

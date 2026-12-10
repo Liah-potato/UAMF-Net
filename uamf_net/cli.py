@@ -53,6 +53,8 @@ def main():
             if args.output:
                 write_json(args.output, result)
         elif args.command == "train-expert":
+            if config["training"]["mode"] == "fixed_epochs":
+                raise ValueError("Use the manifest-based train command for the fixed-epoch configuration")
             from .benchmark_training import train_independent_expert
             result = train_independent_expert(config, args.modality, args.train_dir,
                                               args.selection_dir, args.class_folders,

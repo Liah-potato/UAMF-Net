@@ -1,0 +1,34 @@
+{
+  "classes": ["tubular_carcinoma", "poorly_cohesive_carcinoma", "benign"],
+  "models": {
+    "pathology": {"tag": "convnext_base.fb_in22k_ft_in1k", "input_size": 224, "resize_size": 256},
+    "ct": {"tag": "maxvit_tiny_tf_224.in1k", "input_size": 224, "resize_size": 224},
+    "gastro": {"tag": "fastvit_ma36.apple_in1k", "input_size": 224, "resize_size": 256}
+  },
+  "normalization": {"mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225]},
+  "pathology_views": 5,
+  "resize_interpolation": "bilinear",
+  "auxiliary_aggregation": "patient_mean",
+  "policy": {
+    "entropy_threshold": 0.45,
+    "recall_threshold": 0.65,
+    "benign_threshold": 0.80,
+    "margin": 0.15,
+    "tie_priority": "ct"
+  },
+  "training": {
+    "mode": "fixed_epochs",
+    "loss": "cross_entropy",
+    "seed": 42,
+    "workers": 0,
+    "amp": true,
+    "recipes": {
+      "pathology": {"epochs": 30, "batch_size": 4, "accumulate": 4, "learning_rate": 0.0003,
+                    "weight_decay": 0.01, "label_smoothing": 0.05},
+      "ct": {"epochs": 50, "batch_size": 4, "accumulate": 4, "learning_rate": 0.00005,
+             "weight_decay": 0.05, "label_smoothing": 0.1},
+      "gastro": {"epochs": 50, "batch_size": 1, "accumulate": 64, "learning_rate": 0.001,
+                 "weight_decay": 0.02, "label_smoothing": 0.1}
+    }
+  }
+}
