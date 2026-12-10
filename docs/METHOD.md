@@ -122,6 +122,35 @@ Per-class metrics use a one-versus-rest confusion matrix. Macro-F1 averages the
 three class F1 values, assigning zero where a denominator is zero. The confusion
 matrix uses reference classes as rows and predicted classes as columns.
 
+## Patient-grouped Rule A
+
+`configs/patient_a.json` defines the patient-grouped three-modality run. Its
+timm backbones are `convnext_base.fb_in22k_ft_in1k` for pathology,
+`maxvit_tiny_tf_224.in1k` for 2D CT, and `fastvit_ma36.apple_in1k` for
+gastroscopy. It uses bilinear resizing, sequential pathology forwards, and
+the original arbitration thresholds shown above.
+
+The gate applies to each pathology image. For each patient with an image
+that opens the gate, score their distinct available CT images and distinct
+gastroscopy images. Average the softmax vectors separately for each modality.
+Reuse these averages for other gated pathology images from the same patient.
+An ungated pathology image retains its own prediction. An absent modality
+contributes no vector. The same gated procedure applies to validation and
+test in this profile.
+
+The fixed-epoch training entry point uses separate three-class classifiers
+and label-smoothed cross-entropy. The pathology classifier head trains
+alone for four epochs. Its final backbone stage is unfrozen from epoch five,
+with learning rates of 0.0001 for the head and 0.00001 for that stage. CT
+and gastroscopy train all model parameters using cosine learning-rate
+schedules. The profile saves the final checkpoint for each expert.
+
+| Expert | Epochs | Batch size | Gradient accumulation | Label smoothing |
+| --- | ---: | ---: | ---: | ---: |
+| Pathology | 30 | 4 | 4 | 0.05 |
+| CT | 50 | 4 | 4 | 0.10 |
+| Gastroscopy | 50 | 1 | 64 | 0.10 |
+
 ## Code map
 
 | Method component | Source |
