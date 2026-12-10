@@ -3,15 +3,17 @@
 import random
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 import timm
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
+from torchvision import transforms
 
 from .config import write_json
 from .data import modality_records
-from .models import amp_context, checkpoint_metadata, image_transform, select_device
+from .models import amp_context, checkpoint_metadata, image_transform, save_expert_checkpoint, select_device
 
 
 class ImageDataset(Dataset):
@@ -40,6 +42,8 @@ def loss_function(logits, targets, settings):
 
 def train_expert(config, rows, modality, checkpoint_dir, device_name):
     settings = config["training"]
+    if settings["mode"] == "fixed_epochs":
+        return train_fixed_epochs(config, rows, modality, checkpoint_dir, device_name)
     random.seed(settings["seed"])
     torch.manual_seed(settings["seed"])
     if torch.cuda.is_available():
@@ -118,3 +122,79 @@ def train_expert(config, rows, modality, checkpoint_dir, device_name):
         if bad_epochs >= settings["patience"]:
             break
     return str(checkpoint_path)
+
+
+def train_fixed_epochs(config, rows, modality, checkpoint_dir, device_name):
+    settings = config["training"]
+    recipe = settings["recipes"][modality]
+    destination = Path(checkpoint_dir) / f"{modality}_best.pt"
+    if destination.exists():
+        raise FileExistsError(f"Checkpoint already exists: {destination}")
+    records = modality_records(rows, "train", modality)
+    if {row["label"] for row in records} != {0, 1, 2}:
+        raise ValueError(f"Training data for {modality} must include all three classes")
+    seed = settings["seed"]
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    device = select_device(device_name)
+    spec = config["models"][modality]
+    resize, crop = spec["resize_size"], spec["input_size"]
+    ops = [transforms.Resize((resize, resize))]
+    if modality != "ct":
+        ops.append(transforms.RandomCrop(crop))
+    ops.extend((transforms.RandomHorizontalFlip(), transforms.RandomVerticalFlip()))
+    if modality == "pathology":
+        ops.append(transforms.RandomRotation(10))
+    elif modality == "gastro":
+        ops.extend((transforms.RandomRotation(90), transforms.ColorJitter(brightness=0.15, contrast=0.15)))
+    ops.extend((transforms.ToTensor(), transforms.Normalize(**config["normalization"])))
+    dataset = ImageDataset(records, modality, transforms.Compose(ops))
+    batch = recipe["batch_size"]
+    loader = DataLoader(dataset, batch_size=batch, shuffle=True, num_workers=settings["workers"],
+                        pin_memory=device.type == "cuda")
+    model = timm.create_model(spec["tag"], pretrained=True, num_classes=3).to(device)
+    pathology = modality == "pathology"
+    if pathology:
+        model.requires_grad_(False)
+        model.head.requires_grad_(True)
+    parameters = model.head.parameters() if pathology else model.parameters()
+    optimizer = torch.optim.AdamW(parameters, lr=recipe["learning_rate"],
+                                 weight_decay=recipe["weight_decay"], foreach=False)
+    epochs, accumulate = recipe["epochs"], recipe["accumulate"]
+    scheduler = None if pathology else torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
+    amp = settings["amp"] and device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=amp)
+    for epoch in range(1, epochs + 1):
+        if pathology and epoch == 5:
+            model.stages[-1].requires_grad_(True)
+            optimizer.param_groups[0]["lr"] = 1e-4
+            optimizer.add_param_group({"params": model.stages[-1].parameters(), "lr": 1e-5})
+        if pathology:
+            model.eval()
+            model.head.train()
+            if epoch >= 5:
+                model.stages[-1].train()
+        else:
+            model.train()
+        optimizer.zero_grad(set_to_none=True)
+        total_loss = 0.0
+        for step, (images, targets) in enumerate(loader):
+            images, targets = images.to(device), targets.to(device)
+            group_start = step - step % accumulate
+            group_end = min(group_start + accumulate, len(loader))
+            group_size = min(group_end * batch, len(dataset)) - group_start * batch
+            with amp_context(device, amp):
+                loss = F.cross_entropy(model(images), targets, label_smoothing=recipe["label_smoothing"])
+            scaler.scale(loss * (len(targets) / group_size)).backward()
+            total_loss += loss.item() * len(targets)
+            if step + 1 == group_end:
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad(set_to_none=True)
+        if scheduler is not None:
+            scheduler.step()
+        print(f"{modality}: epoch {epoch}/{epochs}, train_loss={total_loss / len(dataset):.5f}")
+    return str(save_expert_checkpoint(config, modality, model.state_dict(), checkpoint_dir, {
+        "format": "fixed_epoch_training", "epochs": epochs, "recipe": recipe, "seed": seed,
+    }))

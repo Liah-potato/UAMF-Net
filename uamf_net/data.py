@@ -1,6 +1,7 @@
 """Manifest-based pairing with explicit image and patient split validation."""
 
 import csv
+import json
 from pathlib import Path
 
 REQUIRED = {"sample_id", "patient_id", "split", "label", "pathology", "ct", "gastro"}
@@ -42,27 +43,41 @@ def read_manifest(path, data_root, check_files=True):
             if not raw:
                 row[modality] = None
                 continue
-            image = (root / raw).resolve()
-            if modality == "pathology":
-                if image in pathology_images:
-                    raise ValueError(f"Repeated pathology image would duplicate evaluation: {image}")
-                pathology_images.add(image)
-            owner = image_owners.get(image)
-            if owner is not None and owner != (patient, split, modality):
-                raise ValueError(f"Image reused across patients, splits, or modalities: {image}")
-            image_owners[image] = (patient, split, modality)
-            if check_files and not image.is_file():
-                raise FileNotFoundError(f"Missing {modality} image for {sample}: {image}")
-            row[modality] = str(image)
+            paths = json.loads(raw) if modality != "pathology" and raw.startswith("[") else [raw]
+            if not isinstance(paths, list) or any(not isinstance(p, str) or not p.strip() for p in paths):
+                raise ValueError(f"Expected a path or an array of paths for {sample} {modality}")
+            resolved = []
+            for item in paths:
+                image = (root / item.strip()).resolve()
+                if modality == "pathology":
+                    if image in pathology_images:
+                        raise ValueError(f"Repeated pathology image would duplicate evaluation: {image}")
+                    pathology_images.add(image)
+                owner = image_owners.get(image)
+                if owner is not None and owner != (patient, split, modality):
+                    raise ValueError(f"Image reused across patients, splits, or modalities: {image}")
+                image_owners[image] = (patient, split, modality)
+                if check_files and not image.is_file():
+                    raise FileNotFoundError(f"Missing {modality} image for {sample}: {image}")
+                resolved.append(str(image))
+            distinct = tuple(dict.fromkeys(resolved))
+            row[modality] = distinct[0] if len(distinct) == 1 else distinct or None
     return rows
+
+
+def image_paths(row, modality):
+    value = row[modality]
+    return (value,) if isinstance(value, str) else value or ()
 
 
 def modality_records(rows, split, modality):
     # Deduplicate auxiliary images paired to several pathology patches.
     seen, selected = set(), []
     for row in rows:
-        path = row[modality]
-        if row["split"] == split and path and path not in seen:
-            selected.append(row)
-            seen.add(path)
+        if row["split"] != split:
+            continue
+        for path in image_paths(row, modality):
+            if path not in seen:
+                selected.append({**row, modality: path})
+                seen.add(path)
     return selected
