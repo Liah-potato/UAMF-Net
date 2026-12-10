@@ -2,6 +2,9 @@
 
 UAMF-Net uses pathology, CT, and gastroscopy images to classify samples as tubular carcinoma, poorly cohesive carcinoma, or benign. It averages predictions from five views of a pathology image and uses their predictive entropy to decide when to consult the available CT and gastroscopy models. Confidence rules then determine whether to revise the pathology prediction.
 
+Use the [patient-grouped Rule A configuration](#patient-grouped-rule-a) for
+the three-modality implementation with per-patient CT and gastroscopy averaging.
+
 ## Quick start
 
 Run the decision demo with Python 3.10 or later:
@@ -45,6 +48,38 @@ python -m uamf_net train-expert --modality ct \
 Use `train --help` for the manifest-based trainer and `train-expert --help` for the modality-specific trainer.
 
 ## Evaluate
+
+### Patient-grouped Rule A
+
+Use [the Rule A configuration](configs/patient_a.json) to reproduce the
+patient-grouped three-modality implementation. It pools CT and gastroscopy
+probabilities separately within each patient and applies the fixed arbitration
+rules only after the pathology entropy gate opens.
+
+Each manifest row still represents one pathology image. CT and gastroscopy
+cells accept a single path, a blank cell, or a JSON array of paths. In CSV a
+two-image cell looks like `"[""ct/slice1.png"",""ct/slice2.png""]"`. The runner
+collects distinct auxiliary paths across rows for the same patient and split.
+
+```bash
+python -m uamf_net evaluate --config configs/patient_a.json \
+  --manifest data/manifest.csv --data-root data/images \
+  --checkpoint-dir checkpoints/patient_a --split test --output outputs/patient_a
+```
+
+Import your trained Rule A state dictionaries with `import-weights` and the
+same `--config`, once per modality. To train new experts, run:
+
+```bash
+python -m uamf_net train --config configs/patient_a.json \
+  --manifest data/manifest.csv --data-root data/images \
+  --checkpoint-dir checkpoints/patient_a
+```
+
+The profile uses fixed training epochs and sequential pathology views by
+default. See [the Rule A implementation details](docs/METHOD.md#patient-grouped-rule-a).
+
+### Reference workflow
 
 Run evaluation with the reference thresholds:
 
